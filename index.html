@@ -1916,6 +1916,12 @@ h1, h2, h3, .font-serif { font-family: var(--font-title, "Noto Serif SC", serif)
                       >
                         {{ getBeautifyData(item).title }}
                       </h3>
+                      <p
+  v-if="getBeautifyData(item).scripts?.length"
+  class="text-[9px] text-purple-500 mt-1"
+>
+  包含 {{ getBeautifyData(item).scripts.length }} 个配套脚本
+</p>
                       <button
                         @click.stop="exportBeautifyPackage(item)"
                         class="text-sub hover:text-black transition-colors p-1 shrink-0"
@@ -3051,6 +3057,87 @@ h1, h2, h3, .font-serif { font-family: var(--font-title, "Noto Serif SC", serif)
                     >自动识别配色、预览图和源文件</span
                   >
                 </div>
+                <!-- 酒馆助手配套脚本，可选 -->
+<div class="border border-purple-200 bg-purple-50/50 p-4 rounded space-y-3">
+  <div>
+    <p class="text-[10px] font-bold tracking-widest text-purple-700">
+      酒馆助手配套脚本（可选）
+    </p>
+    <p class="text-[9px] text-purple-600/70 mt-1 leading-relaxed">
+      支持酒馆助手脚本包 JSON。没有配套脚本时可以不上传。
+    </p>
+  </div>
+
+  <select
+    v-model="uploadForm.scriptScope"
+    class="w-full bg-white border border-purple-100 px-3 py-2 text-[10px] outline-none"
+  >
+    <option value="global">全局脚本</option>
+    <option value="preset">当前预设脚本</option>
+    <option value="character">当前角色卡脚本</option>
+  </select>
+
+  <input
+    type="file"
+    accept=".json,application/json"
+    multiple
+    @change="handleBeautifyScriptFiles"
+    class="block w-full text-xs text-gray-500
+           file:mr-4 file:py-2 file:px-4 file:rounded
+           file:border-0 file:text-[10px]
+           file:bg-purple-100 file:text-purple-700"
+  />
+
+  <div
+    v-if="uploadForm.scriptFiles.length"
+    class="space-y-1"
+  >
+    <div
+      v-for="(file, index) in uploadForm.scriptFiles"
+      :key="file.name + index"
+      class="flex items-center justify-between bg-white border border-purple-100 px-2 py-1.5"
+    >
+      <span class="text-[9px] text-purple-700 truncate">
+        {{ file.name }}
+      </span>
+
+      <button
+        type="button"
+        @click="removeBeautifyScriptFile(index)"
+        class="text-red-400 hover:text-red-600 px-2"
+      >
+        &times;
+      </button>
+    </div>
+  </div>
+
+  <!-- 编辑旧美化时显示 -->
+  <div
+    v-if="uploadForm.existingScripts.length"
+    class="space-y-1 pt-2 border-t border-purple-100"
+  >
+    <p class="text-[9px] text-gray-400">已经保存的脚本</p>
+
+    <label
+      v-for="(script, index) in uploadForm.existingScripts"
+      :key="script.url || index"
+      class="flex items-center justify-between gap-2 bg-white px-2 py-1.5"
+    >
+      <span class="text-[9px] text-gray-600 truncate">
+        {{ script.name }}
+      </span>
+
+      <button
+        type="button"
+        @click="removeExistingBeautifyScript(index)"
+        class="text-[9px] text-red-400 hover:text-red-600"
+      >
+        删除
+      </button>
+    </label>
+  </div>
+</div>
+
                   <!-- === 【新增】美化压缩开关 + 预览图存储路由说明 === -->
   <div class="bg-gray-50 border border-gray-100 rounded p-3 space-y-2">
     <label class="flex items-center gap-2 cursor-pointer select-none">
@@ -3971,26 +4058,33 @@ const uploadForm = ref({
   stripResponsiveCss: false,
   compressMaxSide: 1920,
   compressQuality: 0.8,
-            category: "",
-            title: "",
-            url: "",
-            content: "",
-            files: [],
-            useAlbum: false,
-            albumName: "",
-            fontSourceType: "file",
-            // 美化专用数据结构
-            beautifyVariations: [
-              {
-                colorName: "默认",
-                colorValue: "#000000",
-                previewFile: null,
-                realFile: null,
-                previewUrl: null, // 编辑时的旧链接
-                realUrl: null, // 编辑时的旧链接
-              },
-            ],
-          });
+  previewStorage: "auto",
+
+  // 酒馆助手脚本
+  scriptScope: "global",
+  scriptFiles: [],
+  existingScripts: [],
+
+  category: "",
+  title: "",
+  url: "",
+  content: "",
+  files: [],
+  useAlbum: false,
+  albumName: "",
+  fontSourceType: "file",
+  beautifyVariations: [
+    {
+      colorName: "默认",
+      colorValue: "#000000",
+      previewFile: null,
+      realFile: null,
+      previewUrl: null,
+      realUrl: null,
+    },
+  ],
+});
+
           // === 新增：标签联想功能逻辑 ===
           const showTagList = ref(false);
           // === 新增：相册联想功能逻辑 ===
@@ -5579,6 +5673,50 @@ const cleanOrphanedSupabaseFiles = async () => {
             exportStyle.value = s;
             drawCard();
           };
+          const handleBeautifyScriptFiles = async (event) => {
+  const files = Array.from(event.target.files || []);
+
+  for (const file of files) {
+    try {
+      const text = await file.text();
+      const data = JSON.parse(text);
+
+      // 支持三种格式：
+      // 1. Museum 脚本包对象
+      // 2. 酒馆助手 ScriptTree 数组
+      // 3. 单个 Script 或 ScriptFolder
+      const isMuseumBundle =
+        data &&
+        data.type === "museum-tavern-helper-scripts" &&
+        Array.isArray(data.trees);
+
+      const isTreeArray = Array.isArray(data);
+
+      const isSingleTree =
+        data &&
+        typeof data === "object" &&
+        (data.type === "script" || data.type === "folder");
+
+      if (!isMuseumBundle && !isTreeArray && !isSingleTree) {
+        throw new Error("不是有效的酒馆助手脚本 JSON");
+      }
+
+      uploadForm.value.scriptFiles.push(file);
+    } catch (error) {
+      alert(`无法添加脚本 ${file.name}：${error.message}`);
+    }
+  }
+
+  event.target.value = "";
+};
+
+const removeBeautifyScriptFile = (index) => {
+  uploadForm.value.scriptFiles.splice(index, 1);
+};
+
+const removeExistingBeautifyScript = (index) => {
+  uploadForm.value.existingScripts.splice(index, 1);
+};
           // --- 新增：处理美化包导入 ---
           const handleBeautifyZipImport = async (e) => {
             const file = e.target.files[0];
@@ -5600,6 +5738,31 @@ const cleanOrphanedSupabaseFiles = async () => {
                 .file("manifest.json")
                 .async("string");
               const manifest = JSON.parse(manifestStr);
+const importedScriptFiles = [];
+
+if (Array.isArray(manifest.scripts)) {
+  for (const script of manifest.scripts) {
+    if (!script.scriptFile || !zip.file(script.scriptFile)) continue;
+
+    const blob = await zip.file(script.scriptFile).async("blob");
+
+    const scriptFile = new File(
+      [blob],
+      `${script.name || "配套脚本"}.json`,
+      { type: "application/json" },
+    );
+
+    // 让每个文件可以保留自己的作用域
+    scriptFile.museumScriptScope =
+      ["global", "preset", "character"].includes(script.scope)
+        ? script.scope
+        : "global";
+
+    importedScriptFiles.push(scriptFile);
+  }
+}
+
+uploadForm.value.scriptFiles = importedScriptFiles;
 
               // 2. 自动填入标题
               if (manifest.title) {
@@ -6344,13 +6507,15 @@ const cleanOrphanedSupabaseFiles = async () => {
 
             const zip = new JSZip();
             // 在约 1622 行左右
-            const manifest = {
-              type: "museum-beautify-package", // 识别暗号
-              version: "1.0",
-              title: data.title,
-              category: item.category, // <--- 【新增】这里加上 category
-              variations: [],
-            };
+const manifest = {
+  type: "museum-beautify-package",
+  version: "2.0",
+  title: data.title,
+  category: item.category,
+  variations: [],
+  scripts: [],
+};
+
 
             // 提示用户正在打包
             const btn = event.currentTarget;
@@ -6391,6 +6556,28 @@ const cleanOrphanedSupabaseFiles = async () => {
 
                 manifest.variations.push(variantInfo);
               }
+if (Array.isArray(data.scripts)) {
+  for (let i = 0; i < data.scripts.length; i++) {
+    const script = data.scripts[i];
+    if (!script.url) continue;
+
+    const response = await fetch(script.url);
+    if (!response.ok) {
+      throw new Error(`配套脚本下载失败：${script.name}`);
+    }
+
+    const blob = await response.blob();
+    const filename = `scripts/script_${i}.json`;
+
+    zip.file(filename, blob);
+
+    manifest.scripts.push({
+      name: script.name || `脚本 ${i + 1}`,
+      scope: script.scope || "global",
+      scriptFile: filename,
+    });
+  }
+}
 
               // 写入描述文件
               zip.file("manifest.json", JSON.stringify(manifest, null, 2));
@@ -6716,6 +6903,12 @@ const deleteItem = async (item) => {
                   : [],
               fontSourceType: item.file_url ? "url" : "file",
               stripResponsiveCss: false,
+              scriptScope: "global",
+scriptFiles: [],
+existingScripts:
+  isBeautify && Array.isArray(beautifyData.scripts)
+    ? beautifyData.scripts.map((script) => ({ ...script }))
+    : [],
             };
 
             // 如果是美化类型但数据为空，初始化一个默认项
@@ -7123,10 +7316,52 @@ if (v.realFile) {
       file: realUrl,
     });
   }
-  payload.content = JSON.stringify({
-    title: title || "未命名主题",
-    variations: variations,
+  const savedScripts = [
+  ...(uploadForm.value.existingScripts || []),
+];
+
+for (const scriptFile of uploadForm.value.scriptFiles || []) {
+  // 再验证一次 JSON
+  const scriptText = await scriptFile.text();
+  const scriptJson = JSON.parse(scriptText);
+
+ let scriptScope =
+  scriptFile.museumScriptScope ||
+  uploadForm.value.scriptScope ||
+  "global";
+
+
+  // Museum 脚本包自身可以指定作用域
+  if (
+    scriptJson &&
+    scriptJson.type === "museum-tavern-helper-scripts" &&
+    ["global", "preset", "character"].includes(scriptJson.scope)
+  ) {
+    scriptScope = scriptJson.scope;
+  }
+
+  const scriptFileName =
+    `beautify_script_${Date.now()}_` +
+    `${Math.random().toString(36).slice(2, 7)}.json`;
+
+  const scriptUrl = await uploadToStorage(
+    scriptFile,
+    scriptFileName,
+    { contentType: "application/json" },
+  );
+
+  savedScripts.push({
+    name: scriptFile.name.replace(/\.json$/i, ""),
+    scope: scriptScope,
+    url: scriptUrl,
   });
+}
+payload.content = JSON.stringify({
+  schemaVersion: 2,
+  title: title || "未命名主题",
+  variations,
+  scripts: savedScripts,
+});
   payload.file_url = variations[0].preview;
 }
 
@@ -7269,6 +7504,11 @@ await Promise.all(
                   },
                 ],
                 stripResponsiveCss: false,
+                previewStorage: "auto",
+scriptScope: "global",
+scriptFiles: [],
+existingScripts: [],
+
               };
               // 重置角色卡表单
               roleCardForm.value = {
@@ -7652,8 +7892,9 @@ hideAlbumList,
             showAlbumList,
             albumSuggestions,
             applyAlbumSuggestion,
-            // === 新增结束 ===
-            // R2 相关
+            handleBeautifyScriptFiles,
+removeBeautifyScriptFile,
+removeExistingBeautifyScript,
 configR2,
 showR2Migration,
 isR2Migrating,
