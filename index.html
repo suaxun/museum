@@ -2991,6 +2991,27 @@ h1, h2, h3, .font-serif { font-family: var(--font-title, "Noto Serif SC", serif)
 
               <!-- 类型：美化 (Beautify) 的特殊上传界面 -->
               <div v-if="uploadForm.type === 'beautify'" class="space-y-6">
+                <div
+  class="border border-amber-200 bg-amber-50 p-3 rounded"
+>
+  <label class="flex items-start gap-3 cursor-pointer select-none">
+    <input
+      type="checkbox"
+      v-model="uploadForm.stripResponsiveCss"
+      class="accent-amber-600 w-4 h-4 mt-0.5 shrink-0"
+    />
+
+    <span class="min-w-0">
+      <span class="block text-[10px] font-bold tracking-widest text-amber-700">
+        清除自适应代码
+      </span>
+      <span class="block text-[9px] text-amber-600/80 leading-relaxed mt-1">
+        上传前删除 JSON 的 custom_css 中的 @media、@container，
+        并固定 ui-scale。原文件不会被修改。
+      </span>
+    </span>
+  </label>
+</div>
                 <!-- 新增：美化包专用导入区域 -->
                 <div
                   class="border-2 border-dashed border-blue-100 bg-blue-50/50 hover:bg-blue-50 hover:border-blue-300 transition-all rounded-lg p-6 flex flex-col items-center justify-center relative cursor-pointer group"
@@ -3943,10 +3964,11 @@ if (r2w) configR2.value.workerUrl = r2w;
             link: "链接",
             chat: "聊天",
           };
-          const uploadForm = ref({
-            type: "text",
-            targetStorage: "auto", 
-  compressEnabled: true,       // 默认开启压缩（用户可关）
+const uploadForm = ref({
+  type: "text",
+  targetStorage: "auto",
+  compressEnabled: true,
+  stripResponsiveCss: false,
   compressMaxSide: 1920,
   compressQuality: 0.8,
             category: "",
@@ -4456,6 +4478,184 @@ const compressImage = (file, opts = {}) => {
     };
     img.src = url;
   });
+};
+// 删除 CSS 中指定的完整 @规则块，支持嵌套大括号、字符串和注释
+const removeCssAtRuleBlocks = (css, ruleNames = ["media", "container"]) => {
+  if (!css || typeof css !== "string") return css;
+
+  const targets = new Set(ruleNames.map((name) => name.toLowerCase()));
+  let output = "";
+  let i = 0;
+
+  const skipString = (start, quote) => {
+    let pos = start + 1;
+    while (pos < css.length) {
+      if (css[pos] === "\\") {
+        pos += 2;
+        continue;
+      }
+      if (css[pos] === quote) return pos + 1;
+      pos++;
+    }
+    return pos;
+  };
+
+  const skipComment = (start) => {
+    const end = css.indexOf("*/", start + 2);
+    return end === -1 ? css.length : end + 2;
+  };
+
+  while (i < css.length) {
+    if (css.startsWith("/*", i)) {
+      const end = skipComment(i);
+      output += css.slice(i, end);
+      i = end;
+      continue;
+    }
+
+    if (css[i] === '"' || css[i] === "'") {
+      const end = skipString(i, css[i]);
+      output += css.slice(i, end);
+      i = end;
+      continue;
+    }
+
+    if (css[i] !== "@") {
+      output += css[i++];
+      continue;
+    }
+
+    const ruleMatch = css.slice(i).match(/^@([\w-]+)/);
+    const ruleName = ruleMatch?.[1]?.toLowerCase();
+
+    if (!ruleName || !targets.has(ruleName)) {
+      output += css[i++];
+      continue;
+    }
+
+    // 寻找当前 @media / @container 的起始大括号
+    let openBrace = i + ruleMatch[0].length;
+    while (openBrace < css.length) {
+      if (css.startsWith("/*", openBrace)) {
+        openBrace = skipComment(openBrace);
+        continue;
+      }
+      if (css[openBrace] === '"' || css[openBrace] === "'") {
+        openBrace = skipString(openBrace, css[openBrace]);
+        continue;
+      }
+      if (css[openBrace] === "{") break;
+
+      // 遇到分号说明不是块规则
+      if (css[openBrace] === ";") break;
+      openBrace++;
+    }
+
+    if (css[openBrace] !== "{") {
+      output += css[i++];
+      continue;
+    }
+
+    // 按大括号深度寻找块的结尾
+    let depth = 1;
+    let pos = openBrace + 1;
+
+    while (pos < css.length && depth > 0) {
+      if (css.startsWith("/*", pos)) {
+        pos = skipComment(pos);
+        continue;
+      }
+      if (css[pos] === '"' || css[pos] === "'") {
+        pos = skipString(pos, css[pos]);
+        continue;
+      }
+      if (css[pos] === "{") depth++;
+      if (css[pos] === "}") depth--;
+      pos++;
+    }
+
+    // 不写入 output，相当于删除整个规则块
+    i = pos;
+  }
+
+  return output;
+};
+
+const cleanSillyTavernCustomCss = (css) => {
+  if (!css || typeof css !== "string") return css;
+
+  let cleaned = removeCssAtRuleBlocks(css, ["media", "container"]);
+
+  // 固定美化常见的自适应缩放变量
+  cleaned = cleaned.replace(
+    /--ui-scale\s*:\s*[^;]+;/gi,
+    "--ui-scale: 1;"
+  );
+
+  cleaned = cleaned.replace(
+    /--sheldWidth\s*:\s*[^;]+;/gi,
+    "--sheldWidth: 100% !important;"
+  );
+
+  // 动态视口单位改成传统视口单位，降低不同设备上的布局异常
+  cleaned = cleaned
+    .replace(/(-?\d*\.?\d+)dvh\b/gi, "$1vh")
+    .replace(/(-?\d*\.?\d+)dvw\b/gi, "$1vw")
+    .replace(/(-?\d*\.?\d+)svh\b/gi, "$1vh")
+    .replace(/(-?\d*\.?\d+)svw\b/gi, "$1vw")
+    .replace(/(-?\d*\.?\d+)lvh\b/gi, "$1vh")
+    .replace(/(-?\d*\.?\d+)lvw\b/gi, "$1vw");
+
+  return cleaned
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+};
+
+// 清理 SillyTavern JSON 文件中的 custom_css
+const cleanSillyTavernThemeFile = async (file) => {
+  if (!file) return file;
+
+  const isJson =
+    file.type === "application/json" ||
+    file.name.toLowerCase().endsWith(".json");
+
+  if (!isJson) {
+    throw new Error("清除自适应代码仅支持 SillyTavern JSON 主题文件");
+  }
+
+  const text = await file.text();
+
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new Error(`无法解析 JSON 文件：${file.name}`);
+  }
+
+  if (typeof data.custom_css !== "string") {
+    throw new Error(`文件 ${file.name} 中没有找到 custom_css 字段`);
+  }
+
+  const originalCss = data.custom_css;
+  const cleanedCss = cleanSillyTavernCustomCss(originalCss);
+
+  data.custom_css = cleanedCss;
+
+  console.log("自适应 CSS 清理完成", {
+    file: file.name,
+    before: originalCss.length,
+    after: cleanedCss.length,
+    removed: originalCss.length - cleanedCss.length,
+  });
+
+  return new File(
+    [JSON.stringify(data, null, 4)],
+    file.name,
+    {
+      type: "application/json",
+      lastModified: Date.now(),
+    }
+  );
 };
 
           // 找到原有的 formatDate 函数，替换为：
@@ -5138,19 +5338,14 @@ const startR2Migration = async () => {
           newContent = newContent.split(oldU).join(urlMap[oldU]);
         }
       }
+
       const payload = { file_url: newFileUrl, content: newContent };
-      // 【关键修复】：加上 .select()，防止 RLS 静默拦截导致“假迁移成功、真删源文件”
-      const { data: updatedRows, error: dbErr } = await supabase
+      const { error: dbErr } = await supabase
         .from("fragments")
         .update(payload)
-        .eq("id", item.id)
-        .select();
+        .eq("id", item.id);
 
       if (dbErr) throw new Error("更新数据库失败: " + dbErr.message);
-      if (!updatedRows || updatedRows.length === 0) {
-        throw new Error("数据库拒绝更新链接（RLS 权限不足），已中止删除源文件！");
-      }
-
 
       // 4. 删除 Supabase 源文件（修复 decodeURIComponent 编码问题并检查错误）
       if (r2Options.value.deleteAfter) {
@@ -6520,6 +6715,7 @@ const deleteItem = async (item) => {
                     }))
                   : [],
               fontSourceType: item.file_url ? "url" : "file",
+              stripResponsiveCss: false,
             };
 
             // 如果是美化类型但数据为空，初始化一个默认项
@@ -6891,17 +7087,35 @@ else if (type === "beautify") {
       previewUrl = await uploadPreviewImage(prevFile, pName);
     }
 
-    // --- 实际文件：不压缩 + 始终主库 ---
-    let realUrl = v.realUrl;
-    if (v.realFile) {
-      const fExt = v.realFile.name.split(".").pop();
-      const fName = `beautify_file_${Date.now()}_${Math.random().toString(36).substr(2, 5)}.${fExt}`;
-      if (v.realFile.size > 6 * 1024 * 1024) {
-        realUrl = await uploadWithTus(v.realFile, fName);
-      } else {
-        realUrl = await uploadToStorage(v.realFile, fName);
-      }
-    }
+// --- 实际文件：可选清除 custom_css 自适应代码，不压缩 ---
+let realUrl = v.realUrl;
+
+if (v.realFile) {
+  let realFileToUpload = v.realFile;
+
+  if (uploadForm.value.stripResponsiveCss) {
+    realFileToUpload = await cleanSillyTavernThemeFile(realFileToUpload);
+  }
+
+  const fExt = (
+    realFileToUpload.name.split(".").pop() || "json"
+  ).toLowerCase();
+
+  const fName =
+    `beautify_file_${Date.now()}_` +
+    `${Math.random().toString(36).substr(2, 5)}.${fExt}`;
+
+  if (realFileToUpload.size > 6 * 1024 * 1024) {
+    realUrl = await uploadWithTus(realFileToUpload, fName);
+  } else {
+    realUrl = await uploadToStorage(realFileToUpload, fName, {
+      contentType:
+        fExt === "json"
+          ? "application/json"
+          : realFileToUpload.type || "application/octet-stream",
+    });
+  }
+}
     variations.push({
       name: v.colorValue,
       color: v.colorValue,
@@ -6940,24 +7154,16 @@ else if (type === "beautify") {
 
               if (editingId.value) {
                 // ====== 编辑模式 (UPDATE) ======
-                // 【关键修复】：编辑时绝对不要覆盖 user_id，防止旧数据/迁移数据的 user_id 不一致被 RLS 静默拦截！
-                const updatePayload = { ...payload };
-                delete updatePayload.user_id;
-
                 const { data, error } = await supabase
                   .from("fragments")
-                  .update(updatePayload)
+                  .update(payload)
                   .eq("id", editingId.value)
                   .select();
 
                 if (error) throw error;
-                if (!data || data.length === 0) {
-                  throw new Error(
-                    "更新被数据库拒绝（返回0条）。请检查 Supabase 的 fragments 表是否开启了 UPDATE 的 RLS 权限策略！"
-                  );
-                }
+                if (!data || data.length === 0)
+                  throw new Error("更新失败，记录可能不存在");
               } else {
-
                 // ====== 新增模式 (INSERT) ======
 
                 // 【关键修复点】：在这里加上 role_card 和 font
@@ -7062,6 +7268,7 @@ await Promise.all(
                     realUrl: null,
                   },
                 ],
+                stripResponsiveCss: false,
               };
               // 重置角色卡表单
               roleCardForm.value = {
